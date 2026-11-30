@@ -19,7 +19,9 @@ import (
 // message is about, and leaves the type off an untyped constant, which has
 // none in source. A struct field is rendered as it is declared in its
 // struct, "Timeout int", or its type alone when embedded; the struct's
-// name is carried separately, see structOf.
+// name is carried separately, see structOf. A struct or interface type
+// leaves out its unexported fields and methods, which are not part of the
+// API, and says it has them, as go doc does ("// Has unexported fields.").
 func declString(obj types.Object, pkg *types.Package) string {
 	// Qualify foreign types by package name, as source does ("apidiff.Report"
 	// rather than "golang.org/x/exp/apidiff.Report").
@@ -44,6 +46,14 @@ func declString(obj types.Object, pkg *types.Package) string {
 			}
 			return o.Name() + " " + t
 		}
+	case *types.TypeName:
+		// go/types prints a defined type as "type T[P any] " and then its
+		// underlying type, which is the part exportedBody replaces.
+		if under := types.TypeString(o.Type().Underlying(), qual); !o.IsAlias() && strings.HasSuffix(decl, under) {
+			if body, ok := exportedBody(o.Type().Underlying(), qual); ok {
+				decl = strings.TrimSuffix(decl, under) + body
+			}
+		}
 	case *types.Func:
 		if sig := o.Signature(); sig.Recv() != nil {
 			recv := sig.Recv()
@@ -58,17 +68,75 @@ func declString(obj types.Object, pkg *types.Package) string {
 	return gofmt(decl)
 }
 
+// exportedBody returns a struct type's exported fields, or an interface
+// type's exported methods and the embedded types named by exported
+// identifiers, one to a line and followed
+// by the comment go doc gives them, "// Has unexported fields." or "// Has
+// unexported methods.", and reports whether t had any unexported ones to
+// leave out. A struct tag is given as a double-quoted literal, which gofmt
+// then turns into its source form.
+func exportedBody(t types.Type, qual types.Qualifier) (string, bool) {
+	var lines []string
+	hidden := false
+	var kind, note string
+	switch t := t.(type) {
+	case *types.Struct:
+		kind, note = "struct", "// Has unexported fields."
+		for i := range t.NumFields() {
+			f := t.Field(i)
+			if !f.Exported() {
+				hidden = true
+				continue
+			}
+			line := types.TypeString(f.Type(), qual)
+			if !f.Embedded() {
+				line = f.Name() + " " + line
+			}
+			if tag := t.Tag(i); tag != "" {
+				line += " " + strconv.Quote(tag)
+			}
+			lines = append(lines, line)
+		}
+	case *types.Interface:
+		kind, note = "interface", "// Has unexported methods."
+		for i := range t.NumEmbeddeds() {
+			// An embedded interface named by an unexported identifier is
+			// left out too, as go doc leaves it out.
+			e := t.EmbeddedType(i)
+			if named, ok := e.(interface{ Obj() *types.TypeName }); ok && !named.Obj().Exported() {
+				hidden = true
+				continue
+			}
+			lines = append(lines, types.TypeString(e, qual))
+		}
+		for i := range t.NumExplicitMethods() {
+			m := t.ExplicitMethod(i)
+			if !m.Exported() {
+				hidden = true
+				continue
+			}
+			lines = append(lines, m.Name()+strings.TrimPrefix(types.TypeString(m.Type(), qual), "func"))
+		}
+	default:
+		return "", false
+	}
+	if !hidden {
+		return "", false
+	}
+	return kind + " {\n" + strings.Join(append(lines, note), "\n") + "\n}", true
+}
+
 // gofmt formats a declaration as gofmt would: "struct{ Timeout int }"
 // rather than go/types's "struct{Timeout int}", and a struct or interface
 // with several members on several lines, indented with tabs. A struct tag,
 // which go/types prints as a double-quoted literal, "json:\"bar\"", is
 // given the backticks it has in source, `json:"bar"`, unless it contains
-// a backtick itself. A declaration the parser rejects is returned as it
-// is.
+// a backtick itself. Comments are kept, as exportedBody adds one. A
+// declaration the parser rejects is returned as it is.
 func gofmt(decl string) string {
 	const pkg = "package p\n\n"
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", pkg+decl+"\n", parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, "", pkg+decl+"\n", parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
 		return decl
 	}
