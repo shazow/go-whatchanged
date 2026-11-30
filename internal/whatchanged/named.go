@@ -69,7 +69,8 @@ func declString(obj types.Object, pkg *types.Package) string {
 }
 
 // exportedBody returns a struct type's exported fields, or an interface
-// type's exported methods and embedded types, one to a line and followed
+// type's exported methods and the embedded types named by exported
+// identifiers, one to a line and followed
 // by the comment go doc gives them, "// Has unexported fields." or "// Has
 // unexported methods.", and reports whether t had any unexported ones to
 // leave out. A struct tag is given as a double-quoted literal, which gofmt
@@ -99,7 +100,14 @@ func exportedBody(t types.Type, qual types.Qualifier) (string, bool) {
 	case *types.Interface:
 		kind, note = "interface", "// Has unexported methods."
 		for i := range t.NumEmbeddeds() {
-			lines = append(lines, types.TypeString(t.EmbeddedType(i), qual))
+			// An embedded interface named by an unexported identifier is
+			// left out too, as go doc leaves it out.
+			e := t.EmbeddedType(i)
+			if named, ok := e.(interface{ Obj() *types.TypeName }); ok && !named.Obj().Exported() {
+				hidden = true
+				continue
+			}
+			lines = append(lines, types.TypeString(e, qual))
 		}
 		for i := range t.NumExplicitMethods() {
 			m := t.ExplicitMethod(i)

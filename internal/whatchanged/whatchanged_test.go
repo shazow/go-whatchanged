@@ -2747,8 +2747,9 @@ func TestDeclarations(t *testing.T) {
 }
 
 // A new struct or interface shows its exported members alone, and says
-// that it has others, as go doc does: an unexported field or method is not
-// part of the API. A type without unexported members prints as it is.
+// that it has others, as go doc does: an unexported field or method, or an
+// embedded interface of an unexported name, is not part of the API. A type
+// without unexported members prints as it is.
 func TestUnexportedMembersAreLeftOut(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -2757,7 +2758,8 @@ func TestUnexportedMembersAreLeftOut(t *testing.T) {
 	f.write("a/a.go", "package a\n\nimport \"fmt\"\n\n"+
 		"type Frame struct {\n\tinfo string\n\tframe []byte\n}\n\n"+
 		"type Mixed[T any] struct {\n\tName string `json:\"name\"`\n\tvalue T\n\t*Frame\n}\n\n"+
-		"type Sealed interface {\n\tfmt.Stringer\n\tM() int\n\tsealed()\n}\n\n"+
+		"type sealer interface{ seal() }\n\n"+
+		"type Sealed interface {\n\tfmt.Stringer\n\tsealer\n\tM() int\n\tsealed()\n}\n\n"+
 		"type Open struct{ A int }\n")
 	r := f.mustRun("HEAD", "", Options{Filter: render.Public, Kinds: render.API})
 	mustContain(t, r.stdout,
@@ -2775,7 +2777,7 @@ func TestUnexportedMembersAreLeftOut(t *testing.T) {
 			"        // Has unexported methods.\n"+
 			"    }\n",
 		"  + type Open struct{ A int }\n")
-	if strings.Contains(r.stdout, "info") || strings.Contains(r.stdout, "sealed") {
+	if strings.Contains(r.stdout, "info") || strings.Contains(r.stdout, "seal") {
 		t.Errorf("unexported members shown:\n%s", r.stdout)
 	}
 	r = f.mustRun("HEAD", "", Options{Format: render.JSON})
